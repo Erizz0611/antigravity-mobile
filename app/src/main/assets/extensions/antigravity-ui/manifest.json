@@ -1,0 +1,18 @@
+{
+  "manifest_version": 2,
+  "name": "Antigravity Mobile UI",
+  "version": "1.0.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "antigravity-ui@erizz.antigravity"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://antigravity.google.com/*"],
+      "css": ["content.css"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+/* Hide the redundant web top bar ("Google Antigravity" + Download Desktop App) */
+.app-brand,
+.header-install-btn {
+  display: none !important;
+}
+
+/* Keep Google Account avatar neatly docked at top-right when .app-brand is hidden */
+body:not(.fullscreen-mode) .boqOnegoogleliteOgbOneGoogleBar {
+  top: 8px !important;
+  right: 12px !important;
+  left: auto !important;
+}

@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.media.MediaScannerConnection;
@@ -23,6 +24,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.MotionEvent;
@@ -81,6 +83,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -138,6 +141,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor();
     private final UpdateManager updateManager = new UpdateManager();
     private UpdateManager.UpdateInfo availableUpdate;
     private UpdateManager.UpdateInfo pendingInstallUpdate;
@@ -164,6 +168,7 @@ public class MainActivity extends AppCompatActivity {
         desktopMode = prefs.getBoolean(KEY_DESKTOP_MODE, false);
 
         UpdateManager.cleanupOldApks(this);
+        cleanupOldUploads();
         bindViews();
         applyWindowInsets();
         registerLaunchers();
@@ -241,6 +246,7 @@ public class MainActivity extends AppCompatActivity {
             mainSession = null;
         }
         downloadExecutor.shutdownNow();
+        uploadExecutor.shutdownNow();
         updateManager.shutdown();
         super.onDestroy();
     }
@@ -325,11 +331,36 @@ public class MainActivity extends AppCompatActivity {
 
                     if (uris.isEmpty()) {
                         deferred.complete(prompt.dismiss());
-                    } else if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.SINGLE) {
-                        deferred.complete(prompt.confirm(this, uris.get(0)));
-                    } else {
-                        deferred.complete(prompt.confirm(this, uris.toArray(new Uri[0])));
+                        return;
                     }
+
+                    uploadExecutor.execute(() -> {
+                        List<Uri> fileUris = new ArrayList<>();
+                        for (Uri uri : uris) {
+                            Uri resolved = copyUploadUriToCache(uri);
+                            if (resolved != null) {
+                                fileUris.add(resolved);
+                            }
+                        }
+                        mainHandler.post(() -> {
+                            if (isUiUnavailable()) {
+                                deferred.complete(prompt.dismiss());
+                                return;
+                            }
+                            if (fileUris.isEmpty()) {
+                                Toast.makeText(
+                                        MainActivity.this,
+                                        R.string.file_picker_failed,
+                                        Toast.LENGTH_SHORT).show();
+                                deferred.complete(prompt.dismiss());
+                            } else if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.SINGLE) {
+                                deferred.complete(prompt.confirm(MainActivity.this, fileUris.get(0)));
+                            } else {
+                                deferred.complete(prompt.confirm(
+                                        MainActivity.this, fileUris.toArray(new Uri[0])));
+                            }
+                        });
+                    });
                 }
         );
 
@@ -563,6 +594,13 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<GeckoSession> onNewSession(
                     @NonNull GeckoSession s,
                     @NonNull String uri) {
+                if (isAntigravityHost(uri)) {
+                    if (mainSession != null) {
+                        currentUrl = uri;
+                        mainSession.loadUri(uri);
+                    }
+                    return GeckoResult.fromValue(null);
+                }
                 if (!isInAppUrl(uri)) {
                     openExternally(uri);
                     return GeckoResult.fromValue(null);
@@ -687,30 +725,20 @@ public class MainActivity extends AppCompatActivity {
                 pendingFilePrompt = prompt;
                 pendingFileResult = new GeckoResult<>();
 
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-
-                String[] sanitizedMimes = sanitizeMimeTypes(prompt.mimeTypes);
-                if (sanitizedMimes != null && sanitizedMimes.length > 0) {
-                    if (sanitizedMimes.length == 1) {
-                        intent.setType(sanitizedMimes[0]);
-                    } else {
-                        intent.putExtra(Intent.EXTRA_MIME_TYPES, sanitizedMimes);
-                    }
-                }
-                if (prompt.type == FilePrompt.Type.MULTIPLE) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                }
-
+                Intent intent = buildFilePickerIntent(Intent.ACTION_GET_CONTENT, prompt);
                 try {
                     filePickerLauncher.launch(intent);
                 } catch (Exception ex) {
-                    GeckoResult<PromptResponse> failed = pendingFileResult;
-                    pendingFilePrompt = null;
-                    pendingFileResult = null;
-                    Toast.makeText(MainActivity.this, R.string.file_picker_failed, Toast.LENGTH_SHORT).show();
-                    failed.complete(prompt.dismiss());
+                    try {
+                        filePickerLauncher.launch(
+                                buildFilePickerIntent(Intent.ACTION_OPEN_DOCUMENT, prompt));
+                    } catch (Exception fallbackEx) {
+                        GeckoResult<PromptResponse> failed = pendingFileResult;
+                        pendingFilePrompt = null;
+                        pendingFileResult = null;
+                        Toast.makeText(MainActivity.this, R.string.file_picker_failed, Toast.LENGTH_SHORT).show();
+                        failed.complete(prompt.dismiss());
+                    }
                 }
                 return pendingFileResult;
             }
@@ -1517,6 +1545,129 @@ public class MainActivity extends AppCompatActivity {
                 || lower.startsWith("about:")
                 || lower.startsWith("blob:")
                 || lower.startsWith("data:");
+    }
+
+    @NonNull
+    private Intent buildFilePickerIntent(
+            @NonNull String action,
+            @NonNull GeckoSession.PromptDelegate.FilePrompt prompt) {
+        Intent intent = new Intent(action);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setType("*/*");
+
+        String[] sanitizedMimes = sanitizeMimeTypes(prompt.mimeTypes);
+        if (sanitizedMimes != null && sanitizedMimes.length > 0) {
+            if (sanitizedMimes.length == 1) {
+                intent.setType(sanitizedMimes[0]);
+            } else {
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, sanitizedMimes);
+            }
+        }
+        if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        return intent;
+    }
+
+    @Nullable
+    private Uri copyUploadUriToCache(@NonNull Uri uri) {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            return uri;
+        }
+        File uploadsRoot = new File(getCacheDir(), "uploads");
+        File batchDir = new File(uploadsRoot, UUID.randomUUID().toString());
+        if (!batchDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            batchDir.mkdirs();
+        }
+        String fileName = resolveUploadFileName(uri);
+        File target = new File(batchDir, fileName);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                return null;
+            }
+            try (OutputStream out = new FileOutputStream(target)) {
+                copyStream(in, out);
+            }
+            return Uri.fromFile(target);
+        } catch (Exception ex) {
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            return null;
+        }
+    }
+
+    @NonNull
+    private String resolveUploadFileName(@NonNull Uri uri) {
+        String name = null;
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    name = cursor.getString(idx);
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to URI segment or generated name.
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = uri.getLastPathSegment();
+        }
+        if (name == null || name.trim().isEmpty()) {
+            name = "upload";
+        }
+        String sanitized = new File(name).getName().replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized)) {
+            sanitized = "upload";
+        }
+        if (!sanitized.contains(".")) {
+            String mime = getContentResolver().getType(uri);
+            String ext = mime != null ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) : null;
+            if (ext != null && !ext.isEmpty()) {
+                sanitized = sanitized + "." + ext;
+            }
+        }
+        return sanitized;
+    }
+
+    private void cleanupOldUploads() {
+        File uploadsRoot = new File(getCacheDir(), "uploads");
+        deleteRecursively(uploadsRoot);
+    }
+
+    private static void deleteRecursively(@Nullable File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    private boolean isAntigravityHost(@Nullable String url) {
+        if (url == null) {
+            return false;
+        }
+        String host = Uri.parse(url).getHost();
+        if (host == null) {
+            return false;
+        }
+        String normalized = host.toLowerCase(Locale.ROOT);
+        return "antigravity.google.com".equals(normalized)
+                || "antigravity.google".equals(normalized)
+                || normalized.endsWith(".antigravity.google.com")
+                || normalized.endsWith(".antigravity.google");
     }
 
     private boolean isInAppUrl(@Nullable String url) {

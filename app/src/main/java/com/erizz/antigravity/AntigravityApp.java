@@ -20,6 +20,8 @@ public class AntigravityApp extends Application {
                     .consoleOutput(false)
                     .build();
             runtime = GeckoRuntime.create(context.getApplicationContext(), settings);
+            runtime.getWebExtensionController()
+                    .installBuiltIn("resource://android/assets/extensions/antigravity-ui/");
         }
         return runtime;
     }
