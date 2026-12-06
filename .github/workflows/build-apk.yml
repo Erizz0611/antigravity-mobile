@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -28,13 +28,22 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"
 
-      - name: Set up Gradle 9.9.3
+      - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.9.3'
+          gradle-version: '9.6.0'
 
       - name: Build Release APK
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Emit build error summary
+        if: failure()
+        run: |
+          MSG=$(grep -E "FAILURE:|What went wrong:|error:|Exception:" build.log | head -n 15 | tr '\n' ' ')
+          TAIL=$(tail -n 15 build.log | tr '\n' ' ')
+          echo "::error::Gradle failed: ${MSG} || TAIL: ${TAIL}"
 
       - name: Prepare APK for distribution
         run: |

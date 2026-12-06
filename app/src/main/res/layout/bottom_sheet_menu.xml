@@ -17,7 +17,8 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingHorizontal="20dp"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
         android:paddingBottom="8dp"
         android:text="@string/menu_title"
         android:textColor="@color/ag_text_secondary"
@@ -33,11 +34,13 @@
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp">
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
 
         <ImageView
             android:layout_width="22dp"
             android:layout_height="22dp"
+            android:contentDescription="@null"
             android:src="@drawable/ic_refresh" />
 
         <TextView
@@ -59,11 +62,13 @@
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp">
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
 
         <ImageView
             android:layout_width="22dp"
             android:layout_height="22dp"
+            android:contentDescription="@null"
             android:src="@drawable/ic_devices" />
 
         <TextView
@@ -86,11 +91,13 @@
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp">
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
 
         <ImageView
             android:layout_width="22dp"
             android:layout_height="22dp"
+            android:contentDescription="@null"
             android:src="@drawable/ic_home" />
 
         <TextView
@@ -112,11 +119,13 @@
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp">
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
 
         <ImageView
             android:layout_width="22dp"
             android:layout_height="22dp"
+            android:contentDescription="@null"
             android:src="@drawable/ic_open_in_browser" />
 
         <TextView
@@ -138,11 +147,13 @@
         android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="20dp">
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp">
 
         <ImageView
             android:layout_width="22dp"
             android:layout_height="22dp"
+            android:contentDescription="@null"
             android:src="@drawable/ic_visibility_off" />
 
         <TextView
