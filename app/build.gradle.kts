@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "com.erizz.antigravity"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.erizz.antigravity"
