@@ -2,6 +2,9 @@
 build/
 app/build/
 dist/
+.signing/
+*.jks
+*.keystore
 .idea/
 *.iml
 local.properties

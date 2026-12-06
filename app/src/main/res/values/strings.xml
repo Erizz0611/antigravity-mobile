@@ -21,4 +21,19 @@
     <string name="no_external_browser">Không tìm thấy trình duyệt để mở liên kết</string>
     <string name="ok">OK</string>
     <string name="cancel">Hủy</string>
+    <string name="menu_check_update">Kiểm tra cập nhật (v%1$s)</string>
+    <string name="menu_update_available">Có bản cập nhật mới (v%1$s)</string>
+    <string name="update_dialog_title">Có bản cập nhật mới</string>
+    <string name="update_dialog_message">Phiên bản mới v%1$s đã sẵn sàng trên GitHub (hiện tại: v%2$s). Bạn muốn tải và cài đặt ngay không?</string>
+    <string name="update_now">Cập nhật ngay</string>
+    <string name="update_later">Để sau</string>
+    <string name="update_checking">Đang kiểm tra bản cập nhật...</string>
+    <string name="update_up_to_date">Đang dùng bản mới nhất (v%1$s)</string>
+    <string name="update_check_failed">Không thể kiểm tra cập nhật lúc này</string>
+    <string name="update_downloading">Đang tải bản cập nhật...</string>
+    <string name="update_download_failed">Lỗi tải bản cập nhật</string>
+    <string name="update_sha_mismatch">Tệp tải về không khớp mã kiểm tra SHA-256</string>
+    <string name="update_permission_title">Cấp quyền cài đặt</string>
+    <string name="update_permission_message">Android yêu cầu cấp quyền cho phép Antigravity cài đặt ứng dụng cập nhật từ nguồn này.</string>
+    <string name="update_open_settings">Mở cài đặt</string>
 </resources>

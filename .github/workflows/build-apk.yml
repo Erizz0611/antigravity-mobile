@@ -33,10 +33,32 @@ jobs:
         with:
           gradle-version: '9.6.0'
 
+      - name: Prepare version and release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="1.1.${{ github.run_number }}"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED_RELEASE=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Release APK
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle assembleRelease -PappVersionCode="$VERSION_CODE" -PappVersionName="$VERSION_NAME" --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Emit build error summary
         if: failure()
@@ -45,16 +67,21 @@ jobs:
           TAIL=$(tail -n 15 build.log | tr '\n' ' ')
           echo "::error::Gradle failed: ${MSG} || TAIL: ${TAIL}"
 
-      - name: Prepare APK for distribution
+      - name: Prepare APK and version.json
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/Antigravity-Mobile-arm64.apk
+          APK_SHA256=$(sha256sum dist/Antigravity-Mobile-arm64.apk | awk '{print $1}')
+          printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "apkUrl": "https://github.com/Erizz0611/antigravity-mobile/releases/download/latest/Antigravity-Mobile-arm64.apk",\n  "sha256": "%s",\n  "signed": %s\n}\n' \
+            "$VERSION_CODE" "$VERSION_NAME" "$APK_SHA256" "$SIGNED_RELEASE" > dist/version.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Antigravity-Mobile-arm64
-          path: dist/Antigravity-Mobile-arm64.apk
+          path: |
+            dist/Antigravity-Mobile-arm64.apk
+            dist/version.json
 
       - name: Publish APK to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -62,7 +89,9 @@ jobs:
           tag_name: latest
           name: Antigravity Mobile (Latest APK)
           body: |
-            Bản APK build tự động từ nhánh `main` (nhân GeckoView, hỗ trợ Android `arm64-v8a`).
-          files: dist/Antigravity-Mobile-arm64.apk
+            Bản APK v${{ env.VERSION_NAME }} (`versionCode=${{ env.VERSION_CODE }}`) build tự động từ nhánh `main` (nhân GeckoView, hỗ trợ Android `arm64-v8a`, tự kiểm tra cập nhật trong app).
+          files: |
+            dist/Antigravity-Mobile-arm64.apk
+            dist/version.json
           make_latest: true
           overwrite_files: true

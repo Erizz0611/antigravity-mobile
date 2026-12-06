@@ -23,6 +23,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
@@ -42,6 +43,7 @@ import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -82,6 +84,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Full-screen GeckoView host activity for Google Antigravity. */
 public class MainActivity extends AppCompatActivity {
@@ -135,6 +138,10 @@ public class MainActivity extends AppCompatActivity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    private final UpdateManager updateManager = new UpdateManager();
+    private UpdateManager.UpdateInfo availableUpdate;
+    private UpdateManager.UpdateInfo pendingInstallUpdate;
+    private boolean startupUpdatePromptShown = false;
     private boolean splashDismissed = false;
 
     private GeckoSession.PromptDelegate.FilePrompt pendingFilePrompt;
@@ -145,6 +152,7 @@ public class MainActivity extends AppCompatActivity {
     private ActivityResultLauncher<Intent> filePickerLauncher;
     private ActivityResultLauncher<String[]> permissionLauncher;
     private ActivityResultLauncher<IntentSenderRequest> intentSenderLauncher;
+    private ActivityResultLauncher<Intent> installPermissionLauncher;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -155,6 +163,7 @@ public class MainActivity extends AppCompatActivity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         desktopMode = prefs.getBoolean(KEY_DESKTOP_MODE, false);
 
+        UpdateManager.cleanupOldApks(this);
         bindViews();
         applyWindowInsets();
         registerLaunchers();
@@ -171,6 +180,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Safety fallback in case onFirstContentfulPaint fires late on slow networks.
         mainHandler.postDelayed(this::hideSplash, 8000L);
+        mainHandler.postDelayed(() -> checkUpdates(false), 3000L);
     }
 
     @Override
@@ -231,6 +241,7 @@ public class MainActivity extends AppCompatActivity {
             mainSession = null;
         }
         downloadExecutor.shutdownNow();
+        updateManager.shutdown();
         super.onDestroy();
     }
 
@@ -357,6 +368,17 @@ public class MainActivity extends AppCompatActivity {
                         pending.complete(result.getData());
                     } else {
                         pending.completeExceptionally(new CancellationException("Activity cancelled"));
+                    }
+                }
+        );
+
+        installPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    UpdateManager.UpdateInfo info = pendingInstallUpdate;
+                    pendingInstallUpdate = null;
+                    if (info != null && getPackageManager().canRequestPackageInstalls()) {
+                        startApkDownloadAndInstall(info);
                     }
                 }
         );
@@ -1002,12 +1024,176 @@ public class MainActivity extends AppCompatActivity {
             openExternally(currentUrl != null ? currentUrl : HOME_URL);
         });
 
+        TextView updateLabel = sheetView.findViewById(R.id.label_check_update);
+        if (availableUpdate != null) {
+            updateLabel.setText(getString(R.string.menu_update_available, availableUpdate.versionName));
+            updateLabel.setTextColor(ContextCompat.getColor(this, R.color.ag_accent));
+        } else {
+            updateLabel.setText(getString(R.string.menu_check_update, BuildConfig.VERSION_NAME));
+            updateLabel.setTextColor(ContextCompat.getColor(this, R.color.ag_text));
+        }
+        sheetView.findViewById(R.id.action_check_update).setOnClickListener(v -> {
+            dialog.dismiss();
+            if (availableUpdate != null) {
+                promptUpdateDialog(availableUpdate);
+            } else {
+                Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show();
+                checkUpdates(true);
+            }
+        });
+
         sheetView.findViewById(R.id.action_hide_pill).setOnClickListener(v -> {
             dialog.dismiss();
             menuFab.setVisibility(View.GONE);
         });
 
         dialog.show();
+    }
+
+    private void checkUpdates(boolean userInitiated) {
+        updateManager.checkForUpdate((info, error) -> {
+            if (isUiUnavailable()) {
+                return;
+            }
+            if (error != null) {
+                if (userInitiated) {
+                    Toast.makeText(this, R.string.update_check_failed, Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            if (info != null) {
+                availableUpdate = info;
+                if (userInitiated || !startupUpdatePromptShown) {
+                    startupUpdatePromptShown = true;
+                    promptUpdateDialog(info);
+                }
+            } else {
+                availableUpdate = null;
+                if (userInitiated) {
+                    Toast.makeText(
+                            this,
+                            getString(R.string.update_up_to_date, BuildConfig.VERSION_NAME),
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
+    private void promptUpdateDialog(@NonNull UpdateManager.UpdateInfo info) {
+        if (isUiUnavailable()) {
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.update_dialog_title)
+                .setMessage(getString(
+                        R.string.update_dialog_message,
+                        info.versionName,
+                        BuildConfig.VERSION_NAME))
+                .setPositiveButton(R.string.update_now, (d, w) -> beginUpdateFlow(info))
+                .setNegativeButton(R.string.update_later, null)
+                .show();
+    }
+
+    private void beginUpdateFlow(@NonNull UpdateManager.UpdateInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallUpdate = info;
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.update_permission_title)
+                    .setMessage(R.string.update_permission_message)
+                    .setPositiveButton(R.string.update_open_settings, (d, w) -> {
+                        Intent intent = new Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName()));
+                        installPermissionLauncher.launch(intent);
+                    })
+                    .setNegativeButton(R.string.cancel, (d, w) -> pendingInstallUpdate = null)
+                    .show();
+            return;
+        }
+        startApkDownloadAndInstall(info);
+    }
+
+    private void startApkDownloadAndInstall(@NonNull UpdateManager.UpdateInfo info) {
+        if (isUiUnavailable()) {
+            return;
+        }
+        View progressView = getLayoutInflater().inflate(R.layout.dialog_update_progress, null);
+        LinearProgressIndicator bar = progressView.findViewById(R.id.update_progress_bar);
+        TextView detail = progressView.findViewById(R.id.update_progress_detail);
+        final AtomicBoolean[] cancelToken = new AtomicBoolean[1];
+
+        AlertDialog progressDialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.menu_update_available, info.versionName))
+                .setView(progressView)
+                .setCancelable(false)
+                .setNegativeButton(R.string.cancel, (d, w) -> {
+                    if (cancelToken[0] != null) {
+                        cancelToken[0].set(true);
+                    }
+                })
+                .create();
+        progressDialog.show();
+
+        cancelToken[0] = updateManager.downloadAndVerifyApk(
+                this,
+                info,
+                new UpdateManager.DownloadCallback() {
+                    @Override
+                    public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                        if (isUiUnavailable()) {
+                            return;
+                        }
+                        if (percent >= 0) {
+                            bar.setIndeterminate(false);
+                            bar.setProgressCompat(percent, true);
+                            double dlMb = downloadedBytes / (1024.0 * 1024.0);
+                            double totMb = totalBytes / (1024.0 * 1024.0);
+                            detail.setText(String.format(
+                                    Locale.ROOT,
+                                    "%d%% (%.1f / %.1f MB)",
+                                    percent,
+                                    dlMb,
+                                    totMb));
+                        } else {
+                            bar.setIndeterminate(true);
+                            double dlMb = downloadedBytes / (1024.0 * 1024.0);
+                            detail.setText(String.format(Locale.ROOT, "%.1f MB", dlMb));
+                        }
+                    }
+
+                    @Override
+                    public void onSuccess(@NonNull File apkFile) {
+                        if (progressDialog.isShowing()) {
+                            progressDialog.dismiss();
+                        }
+                        if (!isUiUnavailable()) {
+                            UpdateManager.installApk(MainActivity.this, apkFile);
+                        }
+                    }
+
+                    @Override
+                    public void onError(@NonNull Exception error, boolean isShaMismatch) {
+                        if (progressDialog.isShowing()) {
+                            progressDialog.dismiss();
+                        }
+                        if (!isUiUnavailable()) {
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    isShaMismatch
+                                            ? R.string.update_sha_mismatch
+                                            : R.string.update_download_failed,
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                        if (progressDialog.isShowing()) {
+                            progressDialog.dismiss();
+                        }
+                    }
+                });
     }
 
     private void toggleDesktopMode() {
