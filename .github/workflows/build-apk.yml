@@ -1,0 +1,59 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK 37
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0"
+
+      - name: Set up Gradle 9.9.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.3'
+
+      - name: Build Release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APK for distribution
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/Antigravity-Mobile-arm64.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antigravity-Mobile-arm64
+          path: dist/Antigravity-Mobile-arm64.apk
+
+      - name: Publish APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Antigravity Mobile (Latest APK)
+          body: |
+            Bản APK build tự động từ nhánh `main` (nhân GeckoView, hỗ trợ Android `arm64-v8a`).
+          files: dist/Antigravity-Mobile-arm64.apk
+          make_latest: true
+          overwrite_files: true

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ag_bg">#1F1F1F</color>
+    <color name="ag_surface">#2A2A2A</color>
+    <color name="ag_surface_border">#3C4043</color>
+    <color name="ag_accent">#8AB4F8</color>
+    <color name="ag_text">#E8EAED</color>
+    <color name="ag_text_secondary">#9AA0A6</color>
+    <color name="ic_launcher_background">#1F1F1F</color>
+</resources>

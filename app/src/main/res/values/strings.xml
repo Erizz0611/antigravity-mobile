@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Antigravity</string>
+    <string name="splash_subtitle">Google Antigravity</string>
+    <string name="error_title">Không thể tải trang</string>
+    <string name="error_subtitle">Kiểm tra lại kết nối mạng rồi thử lại.</string>
+    <string name="action_retry">Thử lại</string>
+    <string name="menu_title">Tùy chọn nhanh</string>
+    <string name="menu_reload">Tải lại trang</string>
+    <string name="menu_mode_to_desktop">Chuyển sang giao diện Máy tính</string>
+    <string name="menu_mode_to_mobile">Chuyển sang giao diện Điện thoại</string>
+    <string name="menu_home">Về trang chủ Antigravity</string>
+    <string name="menu_open_external">Mở trong trình duyệt ngoài</string>
+    <string name="menu_hide_pill">Ẩn nút nổi (hiện lại khi mở app)</string>
+    <string name="popup_default_title">Đăng nhập</string>
+    <string name="press_back_again">Nhấn lần nữa để thoát</string>
+    <string name="downloading_file">Đang tải tệp xuống...</string>
+    <string name="download_failed">Không thể tải tệp xuống</string>
+    <string name="no_external_browser">Không tìm thấy trình duyệt để mở liên kết</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Hủy</string>
+</resources>
