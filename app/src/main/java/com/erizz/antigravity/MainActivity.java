@@ -1,18 +1,28 @@
 package com.erizz.antigravity;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,12 +33,12 @@ import android.webkit.URLUtil;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -36,7 +46,9 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.button.MaterialButton;
@@ -52,12 +64,24 @@ import org.mozilla.geckoview.GeckoView;
 import org.mozilla.geckoview.WebRequestError;
 import org.mozilla.geckoview.WebResponse;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Full-screen GeckoView host activity for Google Antigravity. */
 public class MainActivity extends AppCompatActivity {
@@ -75,12 +99,17 @@ public class MainActivity extends AppCompatActivity {
             "gds.google.com",
             "oauth2.googleapis.com",
             "ssl.gstatic.com",
+            "www.gstatic.com",
             "apis.google.com",
             "consent.google.com",
+            "usercontent.google.com",
             "github.com",
-            "login.microsoftonline.com"
+            "login.microsoftonline.com",
+            "login.live.com",
+            "appleid.apple.com"
     ));
 
+    private View rootContainer;
     private GeckoView geckoView;
     private GeckoView popupGeckoView;
     private View popupContainer;
@@ -94,25 +123,33 @@ public class MainActivity extends AppCompatActivity {
     private GeckoRuntime runtime;
     private GeckoSession mainSession;
     private GeckoSession popupSession;
+    private final Deque<GeckoSession> popupStack = new ArrayDeque<>();
 
     private boolean canGoBack = false;
+    private boolean popupCanGoBack = false;
     private boolean desktopMode = false;
+    private boolean isForeground = false;
+    private boolean needsRecoverOnResume = false;
     private String currentUrl = HOME_URL;
     private long lastBackPressMs = 0L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
     private boolean splashDismissed = false;
 
     private GeckoSession.PromptDelegate.FilePrompt pendingFilePrompt;
     private GeckoResult<GeckoSession.PromptDelegate.PromptResponse> pendingFileResult;
     private GeckoSession.PermissionDelegate.Callback pendingPermissionCallback;
+    private GeckoResult<Intent> pendingActivityDelegateResult;
 
     private ActivityResultLauncher<Intent> filePickerLauncher;
     private ActivityResultLauncher<String[]> permissionLauncher;
+    private ActivityResultLauncher<IntentSenderRequest> intentSenderLauncher;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureSystemBars();
         setContentView(R.layout.activity_main);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -125,6 +162,7 @@ public class MainActivity extends AppCompatActivity {
         setupDraggableMenuPill();
 
         runtime = AntigravityApp.getRuntime(this);
+        runtime.setActivityDelegate(this::launchPendingIntentForResult);
         initMainSession();
 
         String initialUrl = extractLaunchUrl(getIntent());
@@ -136,11 +174,41 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        isForeground = true;
+        if (needsRecoverOnResume) {
+            needsRecoverOnResume = false;
+            recoverSession(false);
+        } else if (mainSession != null && mainSession.isOpen()) {
+            mainSession.setActive(true);
+        }
+        if (popupSession != null && popupSession.isOpen()) {
+            popupSession.setActive(true);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        isForeground = false;
+        if (mainSession != null && mainSession.isOpen()) {
+            mainSession.setActive(false);
+        }
+        if (popupSession != null && popupSession.isOpen()) {
+            popupSession.setActive(false);
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onNewIntent(@NonNull Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        String target = extractLaunchUrl(intent);
-        if (!HOME_URL.equals(target) && mainSession != null) {
+        if (menuFab != null) {
+            menuFab.setVisibility(View.VISIBLE);
+        }
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null && mainSession != null) {
+            String target = intent.getData().toString();
             currentUrl = target;
             mainSession.loadUri(target);
         }
@@ -149,15 +217,33 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
-        closePopupSession();
+        if (splashOverlay != null) {
+            splashOverlay.animate().cancel();
+        }
+        if (runtime != null) {
+            runtime.setActivityDelegate(null);
+        }
+        settlePendingRequests();
+        closeAllPopups();
         if (mainSession != null) {
+            geckoView.releaseSession();
             mainSession.close();
             mainSession = null;
         }
+        downloadExecutor.shutdownNow();
         super.onDestroy();
     }
 
+    private void configureSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        controller.setAppearanceLightStatusBars(false);
+        controller.setAppearanceLightNavigationBars(false);
+    }
+
     private void bindViews() {
+        rootContainer = findViewById(R.id.root_container);
         geckoView = findViewById(R.id.gecko_view);
         popupGeckoView = findViewById(R.id.popup_gecko_view);
         popupContainer = findViewById(R.id.popup_container);
@@ -181,14 +267,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyWindowInsets() {
-        View rootContainer = findViewById(R.id.root_container);
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (view, windowInsets) -> {
             Insets insets = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.ime()
+                            | WindowInsetsCompat.Type.displayCutout()
             );
             view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
             return WindowInsetsCompat.CONSUMED;
         });
+
+        rootContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> clampMenuFabY());
     }
 
     private void registerLaunchers() {
@@ -212,7 +301,7 @@ public class MainActivity extends AppCompatActivity {
                     Intent data = result.getData();
                     List<Uri> uris = new ArrayList<>();
                     ClipData clipData = data.getClipData();
-                    if (clipData != null) {
+                    if (clipData != null && clipData.getItemCount() > 0) {
                         for (int i = 0; i < clipData.getItemCount(); i++) {
                             Uri uri = clipData.getItemAt(i).getUri();
                             if (uri != null) {
@@ -255,6 +344,42 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
         );
+
+        intentSenderLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartIntentSenderForResult(),
+                result -> {
+                    GeckoResult<Intent> pending = pendingActivityDelegateResult;
+                    pendingActivityDelegateResult = null;
+                    if (pending == null) {
+                        return;
+                    }
+                    if (result.getResultCode() == Activity.RESULT_OK) {
+                        pending.complete(result.getData());
+                    } else {
+                        pending.completeExceptionally(new CancellationException("Activity cancelled"));
+                    }
+                }
+        );
+    }
+
+    @NonNull
+    private GeckoResult<Intent> launchPendingIntentForResult(@NonNull PendingIntent pendingIntent) {
+        if (pendingActivityDelegateResult != null) {
+            pendingActivityDelegateResult.completeExceptionally(
+                    new CancellationException("Superseded by new request"));
+            pendingActivityDelegateResult = null;
+        }
+        GeckoResult<Intent> result = new GeckoResult<>();
+        pendingActivityDelegateResult = result;
+        try {
+            IntentSenderRequest request =
+                    new IntentSenderRequest.Builder(pendingIntent.getIntentSender()).build();
+            intentSenderLauncher.launch(request);
+        } catch (Exception ex) {
+            pendingActivityDelegateResult = null;
+            result.completeExceptionally(ex);
+        }
+        return result;
     }
 
     private void setupBackNavigation() {
@@ -262,7 +387,11 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void handleOnBackPressed() {
                 if (popupContainer.getVisibility() == View.VISIBLE) {
-                    closePopupSession();
+                    if (popupCanGoBack && popupSession != null) {
+                        popupSession.goBack();
+                    } else {
+                        closePopupSession();
+                    }
                     return;
                 }
                 if (canGoBack && mainSession != null) {
@@ -287,6 +416,13 @@ public class MainActivity extends AppCompatActivity {
         final float[] startY = {0f};
         final boolean[] isDragging = {false};
 
+        menuFab.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l > 0 && b - t > 0) {
+                ViewCompat.setSystemGestureExclusionRects(
+                        v, Collections.singletonList(new Rect(0, 0, r - l, b - t)));
+            }
+        });
+
         menuFab.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -301,8 +437,7 @@ public class MainActivity extends AppCompatActivity {
                         isDragging[0] = true;
                     }
                     if (isDragging[0]) {
-                        ViewGroup parent = (ViewGroup) v.getParent();
-                        float maxY = Math.max(0f, parent.getHeight() - v.getHeight());
+                        float maxY = Math.max(0f, rootContainer.getHeight() - v.getHeight());
                         float nextY = Math.max(0f, Math.min(maxY, startY[0] + dy));
                         v.setY(nextY);
                     }
@@ -322,6 +457,22 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void clampMenuFabY() {
+        if (menuFab == null || rootContainer == null) {
+            return;
+        }
+        int parentHeight = rootContainer.getHeight() - rootContainer.getPaddingTop() - rootContainer.getPaddingBottom();
+        if (parentHeight <= 0 || menuFab.getHeight() <= 0) {
+            return;
+        }
+        float maxY = Math.max(0f, parentHeight - menuFab.getHeight());
+        if (menuFab.getY() > maxY) {
+            menuFab.setY(maxY);
+        } else if (menuFab.getY() < 0f) {
+            menuFab.setY(0f);
+        }
+    }
+
     private GeckoSessionSettings createSessionSettings() {
         return new GeckoSessionSettings.Builder()
                 .usePrivateMode(false)
@@ -339,6 +490,7 @@ public class MainActivity extends AppCompatActivity {
         mainSession = new GeckoSession(createSessionSettings());
         attachDelegates(mainSession, false);
         mainSession.open(runtime);
+        mainSession.setActive(true);
         geckoView.setSession(mainSession);
     }
 
@@ -357,7 +509,9 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onCanGoBack(@NonNull GeckoSession s, boolean canGoBackFlag) {
-                if (!isPopup) {
+                if (isPopup) {
+                    popupCanGoBack = canGoBackFlag;
+                } else {
                     canGoBack = canGoBackFlag;
                 }
             }
@@ -368,6 +522,9 @@ public class MainActivity extends AppCompatActivity {
                     @NonNull GeckoSession s,
                     @NonNull LoadRequest request) {
                 String uri = request.uri;
+                if (uri.toLowerCase(Locale.ROOT).startsWith("javascript:")) {
+                    return GeckoResult.fromValue(AllowOrDeny.DENY);
+                }
                 if (!isHttpOrInternalUri(uri)) {
                     openExternally(uri);
                     return GeckoResult.fromValue(AllowOrDeny.DENY);
@@ -386,16 +543,28 @@ public class MainActivity extends AppCompatActivity {
                     @NonNull String uri) {
                 if (!isInAppUrl(uri)) {
                     openExternally(uri);
-                    return null;
+                    return GeckoResult.fromValue(null);
                 }
-                closePopupSession();
+
+                if (s == popupSession && popupSession != null) {
+                    // Nested popup inside an active OAuth popup: preserve parent on stack.
+                    popupGeckoView.releaseSession();
+                    popupSession.setActive(false);
+                    popupStack.push(popupSession);
+                    popupSession = null;
+                } else {
+                    closeAllPopups();
+                }
+
                 // Return an unopened GeckoSession; GeckoView opens and loads it internally.
-                popupSession = new GeckoSession(createSessionSettings());
-                attachDelegates(popupSession, true);
-                popupGeckoView.setSession(popupSession);
+                GeckoSession nextPopup = new GeckoSession(createSessionSettings());
+                attachDelegates(nextPopup, true);
+                popupSession = nextPopup;
+                popupCanGoBack = false;
+                popupGeckoView.setSession(nextPopup);
                 popupTitle.setText(R.string.popup_default_title);
                 popupContainer.setVisibility(View.VISIBLE);
-                return GeckoResult.fromValue(popupSession);
+                return GeckoResult.fromValue(nextPopup);
             }
 
             @Nullable
@@ -404,9 +573,12 @@ public class MainActivity extends AppCompatActivity {
                     @NonNull GeckoSession s,
                     @Nullable String uri,
                     @NonNull WebRequestError error) {
-                if (!isPopup) {
+                if (isPopup) {
+                    progressBar.setVisibility(View.GONE);
+                    Toast.makeText(MainActivity.this, R.string.error_title, Toast.LENGTH_SHORT).show();
+                } else {
                     hideSplash();
-                    errorDetail.setText(getString(R.string.error_subtitle));
+                    errorDetail.setText(formatLoadError(error));
                     errorOverlay.setVisibility(View.VISIBLE);
                 }
                 return null;
@@ -418,22 +590,20 @@ public class MainActivity extends AppCompatActivity {
             public void onPageStart(@NonNull GeckoSession s, @NonNull String url) {
                 if (!isPopup) {
                     errorOverlay.setVisibility(View.GONE);
-                    progressBar.setProgress(10);
-                    progressBar.setVisibility(View.VISIBLE);
                 }
+                progressBar.setProgress(10);
+                progressBar.setVisibility(View.VISIBLE);
             }
 
             @Override
             public void onProgressChange(@NonNull GeckoSession s, int progress) {
-                if (!isPopup) {
-                    progressBar.setProgressCompat(progress, true);
-                }
+                progressBar.setProgressCompat(progress, true);
             }
 
             @Override
             public void onPageStop(@NonNull GeckoSession s, boolean success) {
+                progressBar.setVisibility(View.GONE);
                 if (!isPopup) {
-                    progressBar.setVisibility(View.GONE);
                     hideSplash();
                 }
             }
@@ -457,7 +627,11 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onCloseRequest(@NonNull GeckoSession s) {
                 if (isPopup) {
-                    closePopupSession();
+                    if (s == popupSession) {
+                        closePopupSession();
+                    } else if (popupStack.remove(s)) {
+                        s.close();
+                    }
                 }
             }
 
@@ -485,7 +659,7 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onFilePrompt(
                     @NonNull GeckoSession s,
                     @NonNull FilePrompt prompt) {
-                if (pendingFileResult != null) {
+                if (pendingFileResult != null && pendingFilePrompt != null) {
                     pendingFileResult.complete(pendingFilePrompt.dismiss());
                 }
                 pendingFilePrompt = prompt;
@@ -495,11 +669,12 @@ public class MainActivity extends AppCompatActivity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
 
-                if (prompt.mimeTypes != null && prompt.mimeTypes.length > 0) {
-                    if (prompt.mimeTypes.length == 1) {
-                        intent.setType(prompt.mimeTypes[0]);
+                String[] sanitizedMimes = sanitizeMimeTypes(prompt.mimeTypes);
+                if (sanitizedMimes != null && sanitizedMimes.length > 0) {
+                    if (sanitizedMimes.length == 1) {
+                        intent.setType(sanitizedMimes[0]);
                     } else {
-                        intent.putExtra(Intent.EXTRA_MIME_TYPES, prompt.mimeTypes);
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, sanitizedMimes);
                     }
                 }
                 if (prompt.type == FilePrompt.Type.MULTIPLE) {
@@ -512,6 +687,7 @@ public class MainActivity extends AppCompatActivity {
                     GeckoResult<PromptResponse> failed = pendingFileResult;
                     pendingFilePrompt = null;
                     pendingFileResult = null;
+                    Toast.makeText(MainActivity.this, R.string.file_picker_failed, Toast.LENGTH_SHORT).show();
                     failed.complete(prompt.dismiss());
                 }
                 return pendingFileResult;
@@ -522,6 +698,9 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onAlertPrompt(
                     @NonNull GeckoSession s,
                     @NonNull AlertPrompt prompt) {
+                if (isUiUnavailable()) {
+                    return GeckoResult.fromValue(prompt.dismiss());
+                }
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
                 new MaterialAlertDialogBuilder(MainActivity.this)
                         .setTitle(prompt.title != null ? prompt.title : getString(R.string.app_name))
@@ -537,6 +716,9 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onButtonPrompt(
                     @NonNull GeckoSession s,
                     @NonNull ButtonPrompt prompt) {
+                if (isUiUnavailable()) {
+                    return GeckoResult.fromValue(prompt.dismiss());
+                }
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
                 new MaterialAlertDialogBuilder(MainActivity.this)
                         .setTitle(prompt.title != null ? prompt.title : getString(R.string.app_name))
@@ -555,6 +737,9 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onTextPrompt(
                     @NonNull GeckoSession s,
                     @NonNull TextPrompt prompt) {
+                if (isUiUnavailable()) {
+                    return GeckoResult.fromValue(prompt.dismiss());
+                }
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
                 EditText input = new EditText(MainActivity.this);
                 input.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -584,20 +769,39 @@ public class MainActivity extends AppCompatActivity {
             public GeckoResult<PromptResponse> onChoicePrompt(
                     @NonNull GeckoSession s,
                     @NonNull ChoicePrompt prompt) {
-                if (prompt.choices.length == 0) {
+                if (prompt.choices.length == 0 || isUiUnavailable()) {
                     return GeckoResult.fromValue(prompt.dismiss());
                 }
                 GeckoResult<PromptResponse> result = new GeckoResult<>();
                 String[] labels = new String[prompt.choices.length];
+                boolean[] checked = new boolean[prompt.choices.length];
                 for (int i = 0; i < prompt.choices.length; i++) {
                     labels[i] = prompt.choices[i].label;
+                    checked[i] = prompt.choices[i].selected;
                 }
-                new MaterialAlertDialogBuilder(MainActivity.this)
+
+                MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(MainActivity.this)
                         .setTitle(prompt.title != null ? prompt.title : getString(R.string.app_name))
-                        .setItems(labels, (d, which) ->
-                                result.complete(prompt.confirm(prompt.choices[which].id)))
-                        .setOnCancelListener(d -> result.complete(prompt.dismiss()))
-                        .show();
+                        .setOnCancelListener(d -> result.complete(prompt.dismiss()));
+
+                if (prompt.type == ChoicePrompt.Type.MULTIPLE) {
+                    builder.setMultiChoiceItems(labels, checked, (d, which, isChecked) ->
+                                    checked[which] = isChecked)
+                            .setPositiveButton(R.string.ok, (d, w) -> {
+                                List<String> selectedIds = new ArrayList<>();
+                                for (int i = 0; i < prompt.choices.length; i++) {
+                                    if (checked[i]) {
+                                        selectedIds.add(prompt.choices[i].id);
+                                    }
+                                }
+                                result.complete(prompt.confirm(selectedIds.toArray(new String[0])));
+                            })
+                            .setNegativeButton(R.string.cancel, (d, w) -> result.complete(prompt.dismiss()));
+                } else {
+                    builder.setItems(labels, (d, which) ->
+                            result.complete(prompt.confirm(prompt.choices[which].id)));
+                }
+                builder.show();
                 return result;
             }
         });
@@ -644,7 +848,7 @@ public class MainActivity extends AppCompatActivity {
                     case PERMISSION_STORAGE_ACCESS:
                         return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW);
                     default:
-                        return GeckoResult.fromValue(ContentPermission.VALUE_PROMPT);
+                        return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
                 }
             }
 
@@ -671,21 +875,75 @@ public class MainActivity extends AppCompatActivity {
             closePopupSession();
             return;
         }
+        settlePendingRequests();
+        if (!isForeground) {
+            needsRecoverOnResume = true;
+            return;
+        }
         if (mainSession != null) {
             geckoView.releaseSession();
-            mainSession.open(runtime);
+            if (!mainSession.isOpen()) {
+                mainSession.open(runtime);
+            }
+            mainSession.setActive(true);
             geckoView.setSession(mainSession);
             mainSession.loadUri(currentUrl != null ? currentUrl : HOME_URL);
         }
     }
 
     private void closePopupSession() {
-        popupContainer.setVisibility(View.GONE);
         if (popupSession != null) {
             popupGeckoView.releaseSession();
             popupSession.close();
             popupSession = null;
         }
+        if (!popupStack.isEmpty()) {
+            popupSession = popupStack.pop();
+            popupCanGoBack = false;
+            popupGeckoView.setSession(popupSession);
+            if (popupSession.isOpen()) {
+                popupSession.setActive(isForeground);
+            }
+            popupContainer.setVisibility(View.VISIBLE);
+        } else {
+            popupCanGoBack = false;
+            popupContainer.setVisibility(View.GONE);
+        }
+    }
+
+    private void closeAllPopups() {
+        if (popupSession != null) {
+            popupGeckoView.releaseSession();
+            popupSession.close();
+            popupSession = null;
+        }
+        while (!popupStack.isEmpty()) {
+            popupStack.pop().close();
+        }
+        popupCanGoBack = false;
+        popupContainer.setVisibility(View.GONE);
+    }
+
+    private void settlePendingRequests() {
+        if (pendingFileResult != null && pendingFilePrompt != null) {
+            pendingFileResult.complete(pendingFilePrompt.dismiss());
+        }
+        pendingFilePrompt = null;
+        pendingFileResult = null;
+
+        if (pendingPermissionCallback != null) {
+            pendingPermissionCallback.reject();
+            pendingPermissionCallback = null;
+        }
+        if (pendingActivityDelegateResult != null) {
+            pendingActivityDelegateResult.completeExceptionally(
+                    new CancellationException("Session closed"));
+            pendingActivityDelegateResult = null;
+        }
+    }
+
+    private boolean isUiUnavailable() {
+        return isFinishing() || isDestroyed();
     }
 
     private void hideSplash() {
@@ -701,9 +959,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showQuickMenu() {
+        if (isUiUnavailable()) {
+            return;
+        }
         BottomSheetDialog dialog = new BottomSheetDialog(this);
         View sheetView = getLayoutInflater().inflate(R.layout.bottom_sheet_menu, null);
         dialog.setContentView(sheetView);
+        dialog.setOnShowListener(d -> {
+            View bottomSheet = dialog.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (bottomSheet != null) {
+                bottomSheet.setBackgroundColor(Color.TRANSPARENT);
+            }
+        });
 
         TextView toggleLabel = sheetView.findViewById(R.id.label_toggle_desktop);
         toggleLabel.setText(desktopMode
@@ -762,21 +1029,82 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Nullable
+    private String[] sanitizeMimeTypes(@Nullable String[] rawMimeTypes) {
+        if (rawMimeTypes == null || rawMimeTypes.length == 0) {
+            return null;
+        }
+        List<String> validMimes = new ArrayList<>();
+        for (String entry : rawMimeTypes) {
+            if (entry == null) {
+                continue;
+            }
+            for (String token : entry.split(",")) {
+                String trimmed = token.trim().toLowerCase(Locale.ROOT);
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                if ("*/*".equals(trimmed) || "*".equals(trimmed)) {
+                    return null;
+                }
+                String resolved = trimmed;
+                if (trimmed.startsWith(".")) {
+                    String ext = trimmed.substring(1);
+                    resolved = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                    if (resolved == null) {
+                        // Unknown extension (e.g. .py, .ts, .md): avoid locking out files.
+                        return null;
+                    }
+                } else if (!trimmed.contains("/")) {
+                    return null;
+                }
+                if (!validMimes.contains(resolved)) {
+                    validMimes.add(resolved);
+                }
+            }
+        }
+        return validMimes.isEmpty() ? null : validMimes.toArray(new String[0]);
+    }
+
     private void handleDownload(@NonNull WebResponse response) {
         String uri = response.uri;
+        String contentDisposition = getHeaderIgnoreCase(response.headers, "content-disposition");
+        String rawContentType = getHeaderIgnoreCase(response.headers, "content-type");
+        String contentType = stripMimeParameters(rawContentType);
+        if (contentType == null && (uri.startsWith("http://") || uri.startsWith("https://"))) {
+            String ext = MimeTypeMap.getFileExtensionFromUrl(uri);
+            contentType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        }
+        String fileName = URLUtil.guessFileName(
+                uri.startsWith("http") ? uri : "https://antigravity.google.com/download",
+                contentDisposition,
+                contentType);
+
+        if (response.body != null) {
+            InputStream bodyStream = response.body;
+            String mime = contentType != null ? contentType : "application/octet-stream";
+            Toast.makeText(this, R.string.downloading_file, Toast.LENGTH_SHORT).show();
+            downloadExecutor.execute(() -> streamResponseToDownloads(bodyStream, fileName, mime));
+            return;
+        }
+
         if (!uri.startsWith("http://") && !uri.startsWith("https://")) {
+            Toast.makeText(this, R.string.download_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
             openExternally(uri);
             return;
         }
+
         try {
-            String contentDisposition = getHeaderIgnoreCase(response.headers, "content-disposition");
-            String contentType = getHeaderIgnoreCase(response.headers, "content-type");
-            if (contentType == null) {
-                String ext = MimeTypeMap.getFileExtensionFromUrl(uri);
-                contentType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-            }
-            String fileName = URLUtil.guessFileName(uri, contentDisposition, contentType);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(uri));
+            if (contentType != null) {
+                req.setMimeType(contentType);
+            }
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
@@ -790,11 +1118,122 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void streamResponseToDownloads(
+            @NonNull InputStream input,
+            @NonNull String fileName,
+            @NonNull String mimeType) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (itemUri == null) {
+                    throw new IOException("Failed to create MediaStore download entry");
+                }
+                try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                    if (out == null) {
+                        throw new IOException("Failed to open download output stream");
+                    }
+                    copyStream(input, out);
+                } catch (Exception writeErr) {
+                    resolver.delete(itemUri, null, null);
+                    throw writeErr;
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                resolver.update(itemUri, done, null, null);
+            } else {
+                File dir = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED
+                        ? Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        : getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) {
+                    throw new IOException("Downloads directory unavailable");
+                }
+                if (!dir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                }
+                File target = uniqueFile(dir, fileName);
+                try (OutputStream out = new FileOutputStream(target)) {
+                    copyStream(input, out);
+                }
+                MediaScannerConnection.scanFile(
+                        getApplicationContext(),
+                        new String[]{target.getAbsolutePath()},
+                        new String[]{mimeType},
+                        null);
+            }
+
+            mainHandler.post(() -> {
+                if (!isUiUnavailable()) {
+                    Toast.makeText(
+                            MainActivity.this,
+                            getString(R.string.download_saved, fileName),
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        } catch (Exception ex) {
+            mainHandler.post(() -> {
+                if (!isUiUnavailable()) {
+                    Toast.makeText(MainActivity.this, R.string.download_failed, Toast.LENGTH_SHORT).show();
+                }
+            });
+        } finally {
+            try {
+                input.close();
+            } catch (IOException ignored) {
+                // Ignore close failure.
+            }
+        }
+    }
+
+    private static void copyStream(@NonNull InputStream in, @NonNull OutputStream out) throws IOException {
+        byte[] buffer = new byte[16384];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+        out.flush();
+    }
+
+    @NonNull
+    private static File uniqueFile(@NonNull File dir, @NonNull String fileName) {
+        File candidate = new File(dir, fileName);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        int index = 1;
+        while (candidate.exists()) {
+            candidate = new File(dir, base + " (" + index + ")" + ext);
+            index++;
+        }
+        return candidate;
+    }
+
+    @Nullable
+    private static String stripMimeParameters(@Nullable String contentType) {
+        if (contentType == null) {
+            return null;
+        }
+        int semi = contentType.indexOf(';');
+        String cleaned = (semi >= 0 ? contentType.substring(0, semi) : contentType).trim();
+        return cleaned.isEmpty() ? null : cleaned;
+    }
+
     @Nullable
     private String getHeaderIgnoreCase(
-            @NonNull java.util.Map<String, String> headers,
+            @NonNull Map<String, String> headers,
             @NonNull String targetKey) {
-        for (java.util.Map.Entry<String, String> entry : headers.entrySet()) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
             if (targetKey.equalsIgnoreCase(entry.getKey())) {
                 return entry.getValue();
             }
@@ -804,12 +1243,75 @@ public class MainActivity extends AppCompatActivity {
 
     private void openExternally(@NonNull String url) {
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
+            if (url.toLowerCase(Locale.ROOT).startsWith("intent:")) {
+                Intent parsed = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (parsed.resolveActivity(getPackageManager()) != null) {
+                    startActivity(parsed);
+                    return;
+                }
+                String fallback = parsed.getStringExtra("browser_fallback_url");
+                if (fallback != null && !fallback.isEmpty()) {
+                    openExternally(fallback);
+                    return;
+                }
+            }
+
+            Uri uri = Uri.parse(url);
+            Intent baseIntent = new Intent(Intent.ACTION_VIEW, uri);
+            if ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme())) {
+                // Exclude ourselves so antigravity.google.com links do not loop back into MainActivity.
+                Intent browserTarget = findExternalBrowserIntent(uri);
+                if (browserTarget != null) {
+                    startActivity(browserTarget);
+                    return;
+                }
+                Toast.makeText(this, R.string.no_external_browser, Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            baseIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(baseIntent);
         } catch (Exception ex) {
             Toast.makeText(this, R.string.no_external_browser, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    @Nullable
+    private Intent findExternalBrowserIntent(@NonNull Uri uri) {
+        PackageManager pm = getPackageManager();
+        String selfPkg = getPackageName();
+        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"));
+        ResolveInfo defaultInfo = pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY);
+        if (defaultInfo != null && defaultInfo.activityInfo != null
+                && !selfPkg.equals(defaultInfo.activityInfo.packageName)
+                && !"android".equals(defaultInfo.activityInfo.packageName)) {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.setPackage(defaultInfo.activityInfo.packageName);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return intent;
+        }
+        List<ResolveInfo> resolved = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+        for (ResolveInfo info : resolved) {
+            if (info.activityInfo != null && !selfPkg.equals(info.activityInfo.packageName)) {
+                Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                intent.setPackage(info.activityInfo.packageName);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return intent;
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private String formatLoadError(@NonNull WebRequestError error) {
+        if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+            return "Lỗi bảo mật / chứng chỉ SSL (mã " + error.code + ")";
+        }
+        if (error.code == WebRequestError.ERROR_NET_TIMEOUT) {
+            return "Kết nối quá thời gian chờ. Vui lòng thử lại.";
+        }
+        return getString(R.string.error_subtitle);
     }
 
     private String extractLaunchUrl(@Nullable Intent intent) {
@@ -849,7 +1351,12 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
         return normalizedHost.endsWith(".antigravity.google.com")
+                || normalizedHost.endsWith(".antigravity.google")
                 || normalizedHost.endsWith(".accounts.google.com")
+                || normalizedHost.endsWith(".googleusercontent.com")
+                || normalizedHost.endsWith(".googleapis.com")
+                || normalizedHost.endsWith(".firebaseapp.com")
+                || normalizedHost.endsWith(".web.app")
                 || normalizedHost.endsWith(".github.com");
     }
 }

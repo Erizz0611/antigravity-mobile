@@ -11,6 +11,18 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <ImageButton
+        android:id="@+id/menu_fab"
+        android:layout_width="32dp"
+        android:layout_height="48dp"
+        android:layout_gravity="end|center_vertical"
+        android:alpha="0.45"
+        android:background="@drawable/bg_floating_pill"
+        android:contentDescription="@string/menu_title"
+        android:elevation="4dp"
+        android:padding="6dp"
+        android:src="@drawable/ic_handle_dots" />
+
     <LinearLayout
         android:id="@+id/popup_container"
         android:layout_width="match_parent"
@@ -42,11 +54,11 @@
 
             <ImageButton
                 android:id="@+id/popup_close_btn"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
+                android:layout_width="48dp"
+                android:layout_height="44dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/cancel"
-                android:padding="6dp"
+                android:padding="10dp"
                 android:src="@drawable/ic_close" />
         </LinearLayout>
 
@@ -74,6 +86,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/ag_bg"
+        android:clickable="true"
+        android:focusable="true"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="32dp"
@@ -119,6 +133,8 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/ag_bg"
+        android:clickable="true"
+        android:focusable="true"
         android:gravity="center"
         android:orientation="vertical">
 
@@ -146,17 +162,5 @@
             app:indicatorSize="24dp"
             app:trackThickness="2dp" />
     </LinearLayout>
-
-    <ImageButton
-        android:id="@+id/menu_fab"
-        android:layout_width="28dp"
-        android:layout_height="44dp"
-        android:layout_gravity="end|center_vertical"
-        android:alpha="0.45"
-        android:background="@drawable/bg_floating_pill"
-        android:contentDescription="@string/menu_title"
-        android:elevation="4dp"
-        android:padding="4dp"
-        android:src="@drawable/ic_handle_dots" />
 
 </FrameLayout>

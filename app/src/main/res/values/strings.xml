@@ -15,7 +15,9 @@
     <string name="popup_default_title">Đăng nhập</string>
     <string name="press_back_again">Nhấn lần nữa để thoát</string>
     <string name="downloading_file">Đang tải tệp xuống...</string>
+    <string name="download_saved">Đã lưu vào Tải xuống: %1$s</string>
     <string name="download_failed">Không thể tải tệp xuống</string>
+    <string name="file_picker_failed">Không thể mở trình chọn tệp</string>
     <string name="no_external_browser">Không tìm thấy trình duyệt để mở liên kết</string>
     <string name="ok">OK</string>
     <string name="cancel">Hủy</string>
